@@ -10,24 +10,25 @@ sealed class Player
     public volatile bool Loop;
     public bool Active => _thread?.IsAlive == true;
 
-    public void Start(List<Ev> events, double speed, Action<string> done)
+    public void Start(List<Ev> events, double speed, bool relative, bool snap, Action<string> done)
     {
         if (Active || events.Count == 0) return;
         _cancel.Reset();
         var copy = events.ToArray();
-        _thread = new Thread(() => Run(copy, speed, done)) { IsBackground = true };
+        _thread = new Thread(() => Run(copy, speed, relative, snap, done)) { IsBackground = true };
         _thread.Start();
     }
 
     public void Stop() { _cancel.Set(); _thread?.Join(2000); }
 
-    void Run(Ev[] events, double speed, Action<string> done)
+    void Run(Ev[] events, double speed, bool relative, bool snap, Action<string> done)
     {
         using var mutex = new Mutex(false, "MicroTaskPlayback");
         bool owned = false;
         var keys = new Dictionary<int, Ev>();
         int buttons = 0;
         string error = null;
+        int[] accel = null;
         timeBeginPeriod(1);
         try
         {
@@ -35,8 +36,22 @@ sealed class Player
             if (!owned) throw new InvalidOperationException("Another playback is already running.");
             // let the user release the hotkey modifiers first
             while (!_cancel.IsSet && (GetAsyncKeyState(0x11) < 0 || GetAsyncKeyState(0x12) < 0)) _cancel.Wait(10);
+            // Injected relative moves go through the pointer acceleration thresholds, so switch acceleration off
+            // while playing (not written to the user profile) and restore it afterwards.
+            if (relative)
+            {
+                var current = new int[3];
+                if (SystemParametersInfo(3, 0, current, 0) && SystemParametersInfo(4, 0, new int[3], 0)) accel = current;
+            }
             do
             {
+                int first = Array.FindIndex(events, x => x.Type <= 2); // first event with a screen position
+                if (snap && first >= 0)
+                {
+                    SetCursorPos(events[first].X, events[first].Y); // creates no raw input, so cameras don't jerk
+                    Relative(1, 0, 1, 0); Relative(-1, 0, 1, 0);    // nudge so games notice the new position
+                    _cancel.Wait(50);
+                }
                 var clock = Stopwatch.StartNew();
                 foreach (var e in events)
                 {
@@ -45,6 +60,8 @@ sealed class Player
                     while ((left = due - clock.Elapsed.TotalMilliseconds) > 0 && !_cancel.IsSet)
                         if (left > 2) _cancel.Wait((int)Math.Min(left - 1, 1000)); else Thread.SpinWait(50);
                     if (_cancel.IsSet) return;
+                    if (!snap && e.Type == 0 && e.Us == 0) continue; // start-position marker
+                    if (e.Type == (relative ? 0 : 4)) continue; // the other mode's movement
                     if (e.Type == 3)
                     {
                         if ((e.Flags & 2) == 0) keys[e.Data] = e; else keys.Remove(e.Data);
@@ -56,7 +73,10 @@ sealed class Player
                         {
                             if (e.Data is 2 or 8 or 32) buttons |= e.Data; else buttons &= ~(e.Data >> 1);
                         }
-                        Mouse(e.X, e.Y, e.Type == 1 ? e.Data : e.Type == 2 ? 0x800 : 0, e.Type == 2 ? e.Data : 0);
+                        int flags = e.Type == 1 ? e.Data : e.Type == 2 ? 0x800 : 0, data = e.Type == 2 ? e.Data : 0;
+                        if (e.Type == 4) Relative(e.X, e.Y, 1, 0);        // MOVE without ABSOLUTE
+                        else if (relative) Relative(0, 0, flags, data);   // button or wheel, cursor left where it is
+                        else Mouse(e.X, e.Y, flags, data);
                     }
                 }
             } while (Loop && !_cancel.Wait(10));
@@ -67,6 +87,7 @@ sealed class Player
             foreach (var k in keys.Values) try { Key(k with { Flags = k.Flags | 2 }); } catch { }
             foreach (int b in new[] { 2, 8, 32 })
                 if ((buttons & b) != 0) try { Send(new Input { U = new Union { Mouse = new MouseInput { Flags = b << 1 } } }); } catch { }
+            if (accel != null) SystemParametersInfo(4, 0, accel, 0);
             if (owned) mutex.ReleaseMutex();
             timeEndPeriod(1);
             done(error ?? (_cancel.IsSet ? "Stopped" : null));
@@ -81,6 +102,9 @@ sealed class Player
         // MOVE | ABSOLUTE | VIRTUALDESK
         Send(new Input { U = new Union { Mouse = new MouseInput { Dx = dx, Dy = dy, Data = data, Flags = flags | 0xC001 } } });
     }
+
+    static void Relative(int dx, int dy, int flags, int data) =>
+        Send(new Input { U = new Union { Mouse = new MouseInput { Dx = dx, Dy = dy, Data = data, Flags = flags } } });
 
     static void Key(Ev e) => Send(new Input { Type = 1, U = new Union { Key = new KeyInput {
         Vk = (ushort)e.Data, Scan = (ushort)e.X, Flags = (e.Flags & 1) | (e.Flags & 2) } } });

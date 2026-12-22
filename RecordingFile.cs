@@ -1,12 +1,12 @@
 namespace MicroTask;
 
-// Type: 0 move, 1 button (Data = SendInput flag), 2 wheel (Data = delta), 3 key (Data = vk, X = scan, Flags: 1 extended, 2 up)
+// Type: 4 relative move (X, Y = raw deltas, version 2), 0 move, 1 button (Data = SendInput flag), 2 wheel (Data = delta), 3 key (Data = vk, X = scan, Flags: 1 extended, 2 up)
 public record struct Ev(byte Type, int X, int Y, int Data, int Flags, long Us);
 
 static class RecordingFile
 {
     const uint Magic = 0x4B53544D; // "MTSK"
-    const int Version = 1, Size = 25;
+    const int Version = 2, Size = 25;
 
     public static byte[] ToBytes(List<Ev> events)
     {
@@ -21,7 +21,8 @@ static class RecordingFile
     {
         var r = new BinaryReader(new MemoryStream(data));
         if (data.Length < 20 || r.ReadUInt32() != Magic) throw new InvalidDataException("Not a MicroTask recording.");
-        if (r.ReadInt32() != Version) throw new InvalidDataException("Unsupported recording version.");
+        int version = r.ReadInt32();
+        if (version is not (1 or Version)) throw new InvalidDataException("Unsupported recording version.");
         r.ReadInt64();
         int n = r.ReadInt32();
         if (n < 0 || (long)n * Size != data.Length - 20) throw new InvalidDataException("Recording is corrupted.");
@@ -30,12 +31,15 @@ static class RecordingFile
         for (int i = 0; i < n; i++)
         {
             var e = new Ev(r.ReadByte(), r.ReadInt32(), r.ReadInt32(), r.ReadInt32(), r.ReadInt32(), r.ReadInt64());
-            if (e.Type > 3 || e.Us < last) throw new InvalidDataException("Recording is corrupted.");
+            if (e.Type > (version == 1 ? 3 : 4) || e.Us < last) throw new InvalidDataException("Recording is corrupted.");
             last = e.Us;
             list.Add(e);
         }
         return list;
     }
+
+    // Mouse movement exists but no deltas (version 1 file, or an absolute-only device such as remote desktop).
+    public static bool LacksRelative(List<Ev> e) => e.Any(x => x.Type == 0 && x.Us > 0) && !e.Any(x => x.Type == 4);
 
     public static void Save(string path, List<Ev> events)
     {

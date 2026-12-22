@@ -16,3 +16,9 @@ Loaded and saved files use `.mtsk`. settings.json sits next to the exe.
 - Coordinates are absolute: keep the same screen layout and scaling.
 - Recordings include everything typed, passwords too. Do not record passwords or share such files.
 - Side mouse buttons and horizontal scroll are not recorded.
+
+## Mouse Movement Mode (gear menu)
+- Absolute (default): replays recorded screen positions.
+- Relative: replays raw mouse deltas; clicks happen wherever the cursor is. For first-person cameras, put the cursor over the game and start with the Play hotkey. Pointer acceleration is off during playback, so desktop distances can differ from the original.
+- Old (version 1) recordings work in Absolute mode only. New files need this version to open.
+- Snap cursor to start position (on by default): each playback pass first moves the cursor to where the recording began.

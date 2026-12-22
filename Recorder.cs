@@ -9,6 +9,8 @@ sealed class Recorder : IDisposable
     IntPtr _kh, _mh;
     readonly Stopwatch _clock = new();
     List<Ev> _events = new();
+    RawWindow _raw;
+    Point? _start;
     public Func<Keys, bool> IsHotkey = _ => false;
     public bool Active => _kh != IntPtr.Zero;
 
@@ -17,20 +19,61 @@ sealed class Recorder : IDisposable
     public void Start()
     {
         _events = new();
+        // unknown if recording was started by clicking MicroTask; the first recorded mouse event is used then
+        _start = Own(WindowFromPoint(Cursor.Position)) ? null : Cursor.Position;
         _clock.Restart();
         var mod = GetModuleHandle(null);
         _kh = SetWindowsHookEx(13, _key, mod, 0);
         _mh = SetWindowsHookEx(14, _mouse, mod, 0);
         if (_kh == IntPtr.Zero || _mh == IntPtr.Zero) { Dispose(); throw new InvalidOperationException("Could not install input hooks."); }
+        // Raw Input gives physical deltas: cursor repositioning and recentering (SetCursorPos) never show up here.
+        try { _raw = new RawWindow((dx, dy) => { if (!Own(WindowFromPoint(Cursor.Position))) Add(4, dx, dy, 0, 0); }); }
+        catch { Dispose(); throw; }
     }
 
-    public List<Ev> Stop() { Dispose(); return Clean(_events); }
+    public List<Ev> Stop()
+    {
+        Dispose();
+        var list = Clean(_events);
+        if (list.Count > 0 && _start is Point p) list.Insert(0, new Ev(0, p.X, p.Y, 0, 0, 0)); // where the cursor began
+        return list;
+    }
 
     public void Dispose()
     {
         if (_kh != IntPtr.Zero) UnhookWindowsHookEx(_kh);
         if (_mh != IntPtr.Zero) UnhookWindowsHookEx(_mh);
         _kh = _mh = IntPtr.Zero;
+        _raw?.Dispose();
+        _raw = null;
+    }
+
+    sealed class RawWindow : NativeWindow, IDisposable
+    {
+        readonly Action<int, int> _moved;
+        public RawWindow(Action<int, int> moved)
+        {
+            _moved = moved;
+            CreateHandle(new CreateParams());
+            if (!Register(0x100, Handle)) // RIDEV_INPUTSINK: receive while in background
+            {
+                DestroyHandle();
+                throw new InvalidOperationException("Could not register for raw mouse input.");
+            }
+        }
+        static bool Register(int flags, IntPtr target) => RegisterRawInputDevices(
+            new[] { new RawDevice { Page = 1, Usage = 2, Flags = flags, Target = target } }, 1, Marshal.SizeOf<RawDevice>());
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0xFF) // WM_INPUT
+            {
+                int size = Marshal.SizeOf<RawMouse>();
+                if (GetRawInputData(m.LParam, 0x10000003, out var r, ref size, 8 + 2 * IntPtr.Size) > 0
+                    && r.Type == 0 && (r.Flags & 1) == 0 && (r.X != 0 || r.Y != 0)) _moved(r.X, r.Y);
+            }
+            base.WndProc(ref m);
+        }
+        public void Dispose() { Register(1, IntPtr.Zero); DestroyHandle(); } // RIDEV_REMOVE
     }
 
     static bool Own(IntPtr h) { GetWindowThreadProcessId(h, out int pid); return pid == Environment.ProcessId; }

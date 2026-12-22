@@ -1,7 +1,7 @@
 using System.Text;
 namespace MicroTask;
 
-record Job(List<Ev> Events, double Speed, bool Loop, Keys StopKey);
+record Job(List<Ev> Events, double Speed, bool Loop, Keys StopKey, bool Relative, bool Snap);
 
 // Output = a copy of this single-file app + job data + length + magic.
 static class ExeCompiler
@@ -19,7 +19,7 @@ static class ExeCompiler
             throw new InvalidOperationException("Choose a different file name.");
         var m = new MemoryStream();
         var w = new BinaryWriter(m);
-        w.Write(job.Speed); w.Write(job.Loop); w.Write((int)job.StopKey); w.Write(RecordingFile.ToBytes(job.Events));
+        w.Write(job.Speed); w.Write(job.Loop); w.Write((int)job.StopKey); w.Write(job.Relative); w.Write(job.Snap); w.Write(RecordingFile.ToBytes(job.Events));
         var data = m.ToArray();
         using var f = File.Create(output);
         using (var s = File.OpenRead(self)) s.CopyTo(f);
@@ -34,12 +34,12 @@ static class ExeCompiler
         f.Seek(-12, SeekOrigin.End); f.ReadExactly(tail);
         if (!tail.AsSpan(4).SequenceEqual(Magic)) return null;
         int len = BitConverter.ToInt32(tail);
-        if (len < 33 || len > f.Length - 12) throw new InvalidDataException("Embedded recording is corrupted.");
+        if (len < 35 || len > f.Length - 12) throw new InvalidDataException("Embedded recording is corrupted.");
         var data = new byte[len];
         f.Seek(-12 - len, SeekOrigin.End); f.ReadExactly(data);
         double speed = BitConverter.ToDouble(data);
         if (!(speed >= 0.5 && speed <= 8)) speed = 1;
-        return new Job(RecordingFile.FromBytes(data[13..]), speed, data[8] != 0, (Keys)BitConverter.ToInt32(data, 9));
+        return new Job(RecordingFile.FromBytes(data[15..]), speed, data[8] != 0, (Keys)BitConverter.ToInt32(data, 9), data[13] != 0, data[14] != 0);
     }
 }
 
@@ -64,7 +64,7 @@ class PlayerWindow : Form
         if (!Hotkeys.Register(Handle, 1, _job.StopKey)) MessageBox.Show("Stop hotkey is unavailable. Use the Stop button.");
         _player.Loop = _job.Loop;
         if (_job.Events.Count == 0) Close();
-        _player.Start(_job.Events, _job.Speed, err => { if (!IsDisposed) BeginInvoke(() => { if (err != null) MessageBox.Show(err); Close(); }); });
+        _player.Start(_job.Events, _job.Speed, _job.Relative, _job.Snap, err => { if (!IsDisposed) BeginInvoke(() => { if (err != null) MessageBox.Show(err); Close(); }); });
     }
     protected override void WndProc(ref Message m) { if (m.Msg == 0x312) Close(); else base.WndProc(ref m); }
     protected override void OnFormClosing(FormClosingEventArgs e) { _player.Stop(); base.OnFormClosing(e); }

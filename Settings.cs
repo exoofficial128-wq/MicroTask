@@ -7,6 +7,9 @@ public class Settings
     public int Y { get; set; } = int.MinValue;
     public double Speed { get; set; } = 1;
     public bool Repeat { get; set; }
+    public string MouseMode { get; set; } = "Absolute";
+    [System.Text.Json.Serialization.JsonIgnore] public bool Relative => MouseMode == "Relative"; // anything else = absolute
+    public bool SnapToStart { get; set; } = true;
     public bool TopMost { get; set; } = true;
     public Keys[] Binds { get; set; } = Defaults();
     public static Keys[] Defaults() => new[] { Keys.Control | Keys.Alt | Keys.F9, Keys.Control | Keys.Alt | Keys.F10,

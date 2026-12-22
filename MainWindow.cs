@@ -14,6 +14,7 @@ sealed class MainWindow : Form
     readonly Bubble _bubble = new();
     readonly System.Windows.Forms.Timer _delay = new() { Interval = 350 };
     readonly Label _speed = new();
+    readonly System.Windows.Forms.Timer _keepTop = new() { Interval = 500 };
     Func<(string, string, string)> _info;
     Control _hovered;
     readonly Label _status = new();
@@ -163,11 +164,12 @@ sealed class MainWindow : Form
         if (_recorder.Active) return;
         if (_player.Active) { StopAll(); return; }
         if (_events.Count == 0) { Refresh("Nothing to play"); return; }
-        _player.Start(_events, _settings.Speed, err =>
+        if (_settings.Relative && RecordingFile.LacksRelative(_events)) { Refresh("No relative data: use Absolute"); return; }
+        _player.Start(_events, _settings.Speed, _settings.Relative, _settings.SnapToStart, err =>
         {
             if (IsHandleCreated && !IsDisposed) BeginInvoke(() => { _player.Stop(); Refresh(err ?? "Playback finished"); });
         });
-        Refresh(_settings.Repeat ? "Playing (loop)" : "Playing");
+        Refresh((_settings.Relative ? "Playing relative" : "Playing") + (_settings.Repeat ? " (loop)" : ""));
     }
 
     void StopAll()
@@ -216,9 +218,10 @@ sealed class MainWindow : Form
     void Compile()
     {
         if (_recorder.Active || _events.Count == 0) { Refresh("Nothing to compile"); return; }
+        if (_settings.Relative && RecordingFile.LacksRelative(_events)) { Refresh("No relative data: use Absolute"); return; }
         var path = AskPath(new SaveFileDialog { Filter = "Program (*.exe)|*.exe" });
         if (path == null) return;
-        try { ExeCompiler.Compile(path, new Job(_events, _settings.Speed, _settings.Repeat, _settings.Binds[2])); Refresh("EXE created"); }
+        try { ExeCompiler.Compile(path, new Job(_events, _settings.Speed, _settings.Repeat, _settings.Binds[2], _settings.Relative, _settings.SnapToStart)); Refresh("EXE created"); }
         catch (Exception e) { Error(e); }
     }
 
@@ -228,8 +231,18 @@ sealed class MainWindow : Form
         var speed = new ToolStripMenuItem("Speed");
         AddSpeeds(speed.DropDownItems);
         menu.Items.Add(speed);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(new ToolStripLabel("Mouse Movement Mode"));
+        foreach (var mode in new[] { "Absolute", "Relative" })
+            menu.Items.Add(new ToolStripMenuItem(mode == "Absolute" ? "Absolute Positioning" : "Relative Movement", null,
+                (_, _) => { _settings.MouseMode = mode; _settings.Save(); Refresh(mode + " mouse mode"); })
+                { Checked = _settings.Relative == (mode == "Relative") });
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(new ToolStripMenuItem("Snap cursor to start position", null,
+            (_, _) => { _settings.SnapToStart = !_settings.SnapToStart; _settings.Save(); Refresh(_settings.SnapToStart ? "Cursor snap: on" : "Cursor snap: off"); })
+            { Checked = _settings.SnapToStart });
         menu.Items.Add("Hotkeys...", null, (_, _) => ShowHotkeys());
-        menu.Items.Add(new ToolStripMenuItem("Always on top", null, (_, _) => ToggleTop()) { Checked = TopMost });
+        menu.Items.Add(new ToolStripMenuItem("Always on top", null, (_, _) => ToggleTop()) { Checked = _settings.TopMost });
         menu.Items.Add("Compile to EXE...", null, (_, _) => Compile());
         menu.Show(_gear, new Point(0, _gear.Height));
     }
@@ -255,11 +268,28 @@ sealed class MainWindow : Form
 
     void ToggleTop()
     {
-        TopMost = _settings.TopMost = !TopMost;
-        Refresh(TopMost ? "Always on top: on" : "Always on top: off");
+        _settings.TopMost = !_settings.TopMost;
+        _settings.Save();
+        ApplyTop();
+        Refresh(_settings.TopMost ? "Always on top: on" : "Always on top: off");
     }
 
-    protected override void OnShown(EventArgs e) { base.OnShown(e); RegisterKeys(); }
+    void ApplyTop()
+    {
+        TopMost = _settings.TopMost;
+        // HWND_TOPMOST (-1) or HWND_NOTOPMOST (-2); keep size and position, never steal focus
+        SetWindowPos(Handle, _settings.TopMost ? -1 : -2, 0, 0, 0, 0, 0x13);
+    }
+
+    // Borderless games and other topmost windows can cover us, so re-apply while another app has focus.
+    void KeepOnTop()
+    {
+        if (!_settings.TopMost || _modal || _bubble.Visible) return;
+        GetWindowThreadProcessId(GetForegroundWindow(), out int pid);
+        if (pid != Environment.ProcessId) SetWindowPos(Handle, -1, 0, 0, 0, 0, 0x13);
+    }
+
+    protected override void OnShown(EventArgs e) { base.OnShown(e); RegisterKeys(); ApplyTop(); _keepTop.Tick += (_, _) => KeepOnTop(); _keepTop.Start(); }
 
     protected override void WndProc(ref Message m)
     {
