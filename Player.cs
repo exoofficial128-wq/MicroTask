@@ -50,9 +50,11 @@ sealed class Player
                 {
                     SetCursorPos(events[first].X, events[first].Y); // creates no raw input, so cameras don't jerk
                     Relative(1, 0, 1, 0); Relative(-1, 0, 1, 0);    // nudge so games notice the new position
+                    SetCursorPos(events[first].X, events[first].Y); // the nudge can leave a pixel or two behind
                     _cancel.Wait(50);
                 }
                 var clock = Stopwatch.StartNew();
+                Point? at = null; // latest recorded screen position (relative mode)
                 foreach (var e in events)
                 {
                     double due = e.Us / 1000.0 / speed;
@@ -61,7 +63,8 @@ sealed class Player
                         if (left > 2) _cancel.Wait((int)Math.Min(left - 1, 1000)); else Thread.SpinWait(50);
                     if (_cancel.IsSet) return;
                     if (!snap && e.Type == 0 && e.Us == 0) continue; // start-position marker
-                    if (e.Type == (relative ? 0 : 4)) continue; // the other mode's movement
+                    if (e.Type == 4 && !relative) continue;
+                    if (e.Type == 0 && relative) { at = new(e.X, e.Y); continue; }
                     if (e.Type == 3)
                     {
                         if ((e.Flags & 2) == 0) keys[e.Data] = e; else keys.Remove(e.Data);
@@ -74,8 +77,17 @@ sealed class Player
                             if (e.Data is 2 or 8 or 32) buttons |= e.Data; else buttons &= ~(e.Data >> 1);
                         }
                         int flags = e.Type == 1 ? e.Data : e.Type == 2 ? 0x800 : 0, data = e.Type == 2 ? e.Data : 0;
-                        if (e.Type == 4) Relative(e.X, e.Y, 1, 0);        // MOVE without ABSOLUTE
-                        else if (relative) Relative(0, 0, flags, data);   // button or wheel, cursor left where it is
+                        if (e.Type == 4)
+                        {
+                            Relative(e.X, e.Y, 1, 0); // MOVE without ABSOLUTE
+                            // Correct the drift. SetCursorPos creates no raw input, so raw-input cameras are unaffected.
+                            if (snap && at is Point p && (buttons & 8) == 0) SetCursorPos(p.X, p.Y);
+                        }
+                        else if (relative)
+                        {
+                            if (snap) SetCursorPos(e.X, e.Y); // click and scroll where they were recorded
+                            Relative(0, 0, flags, data);
+                        }
                         else Mouse(e.X, e.Y, flags, data);
                     }
                 }

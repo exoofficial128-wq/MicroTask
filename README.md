@@ -1,52 +1,24 @@
 # MicroTask
-
-A lightweight Windows macro recorder that records and replays mouse and keyboard input.
-
-**Requirements:** Windows 10/11 x64 and .NET 10 SDK to build.
+Compact macro recorder. Needs Windows 10/11 x64 and the .NET 10 SDK.
 
 ## Build
-
-Double-click `build.bat`.
-
-Output: `publish\MicroTask.exe`.
+Double-click `build.bat`. Result: `publish\MicroTask.exe`.
 
 ## Use
-
-Default hotkeys:
-- Record / Stop Recording: `Ctrl+Alt+F9`
-- Play: `Ctrl+Alt+F10`
-- Stop Playback: `Ctrl+Alt+F11`
-
-Rebind actions under **Settings → Hotkeys**.
-
-Settings include playback speed, hotkeys, always on top, mouse movement mode, and Compile to EXE.
-
-Recordings use the `.mtsk` format. Settings are stored in `settings.json` next to the executable.
-
-## Mouse Movement Modes
-
-Choose between two modes under **Settings → Mouse Movement Mode**.
-
-- **Absolute Positioning (default):** Replays the exact recorded screen coordinates.
-- **Relative Movement:** Replays raw mouse movement deltas instead of fixed screen positions. Useful for first-person camera movement in games. For best results, put the cursor over the game and start playback using the Play hotkey.
-
-Pointer acceleration is disabled during relative playback, so desktop cursor distances may differ from the original recording.
-
-New recordings store both movement types, allowing you to switch modes after recording.
-
-**Snap Cursor to Start Position:** Enabled by default. Moves the cursor to the recording's starting position before each playback pass.
-
-Older version 1 recordings support Absolute Positioning only.
+Defaults: Record Ctrl+Alt+F9 (again to stop), Play Ctrl+Alt+F10, Stop Ctrl+Alt+F11. Rebind any action under gear > Hotkeys.
+Settings (gear): speed, hotkeys, always on top, Compile to EXE.
+Loaded and saved files use `.mtsk`. settings.json sits next to the exe.
 
 ## Limitations
+- MicroTask and compiled EXEs need the .NET 10 Desktop Runtime on the target PC.
+- A compiled EXE is a copy of MicroTask with the recording appended; speed, repeat and stop hotkey are fixed at compile time. Antivirus or SmartScreen may warn about it.
+- Cannot control administrator windows unless run as administrator; secure desktop (UAC, lock screen) is blocked.
+- Coordinates are absolute: keep the same screen layout and scaling.
+- Recordings include everything typed, passwords too. Do not record passwords or share such files.
+- Side mouse buttons and horizontal scroll are not recorded.
 
-- MicroTask and compiled EXEs require the .NET 10 Desktop Runtime on the target PC.
-- Compiled EXEs contain the recording and have playback speed, repeat, and stop hotkey fixed at compile time.
-- Antivirus or SmartScreen may display warnings.
-- Administrator windows require MicroTask to run as administrator. Secure desktop screens, including UAC prompts and lock screens, cannot be controlled.
-- Side mouse buttons and horizontal scrolling are not recorded.
-- Recordings capture everything typed, including passwords. Never record passwords or share sensitive recordings.
-
-## License
-
-MIT License.
+## Mouse Movement Mode (gear menu)
+- Absolute (default): replays recorded screen positions.
+- Relative: replays raw mouse deltas; clicks happen wherever the cursor is. For first-person cameras, put the cursor over the game and start with the Play hotkey. Pointer acceleration is off during playback, so desktop distances can differ from the original.
+- Old (version 1) recordings work in Absolute mode only. New files need this version to open.
+- Snap cursor to start position (on by default): each playback pass first moves the cursor to where the recording began.
