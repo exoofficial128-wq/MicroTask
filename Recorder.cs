@@ -10,25 +10,51 @@ sealed class Recorder : IDisposable
     readonly Stopwatch _clock = new();
     List<Ev> _events = new();
     RawWindow _raw;
+    Thread _thread;
     Point? _start;
     public Func<Keys, bool> IsHotkey = _ => false;
-    public bool Active => _kh != IntPtr.Zero;
+    public bool Active => _thread != null;
 
     public Recorder() { _key = OnKey; _mouse = OnMouse; }
 
+    // Capture runs on its own high-priority thread, so UI work can't delay events or their timestamps.
     public void Start()
     {
         _events = new();
         // unknown if recording was started by clicking MicroTask; the first recorded mouse event is used then
         _start = Own(WindowFromPoint(Cursor.Position)) ? null : Cursor.Position;
         _clock.Restart();
-        var mod = GetModuleHandle(null);
-        _kh = SetWindowsHookEx(13, _key, mod, 0);
-        _mh = SetWindowsHookEx(14, _mouse, mod, 0);
-        if (_kh == IntPtr.Zero || _mh == IntPtr.Zero) { Dispose(); throw new InvalidOperationException("Could not install input hooks."); }
-        // Raw Input gives physical deltas: cursor repositioning and recentering (SetCursorPos) never show up here.
-        try { _raw = new RawWindow((dx, dy) => { if (!Own(WindowFromPoint(Cursor.Position))) Add(4, dx, dy, 0, 0); }); }
-        catch { Dispose(); throw; }
+        using var ready = new ManualResetEventSlim();
+        Exception error = null;
+        _thread = new Thread(() =>
+        {
+            try
+            {
+                var mod = GetModuleHandle(null);
+                _kh = SetWindowsHookEx(13, _key, mod, 0);
+                _mh = SetWindowsHookEx(14, _mouse, mod, 0);
+                if (_kh == IntPtr.Zero || _mh == IntPtr.Zero) throw new InvalidOperationException("Could not install input hooks.");
+                _raw = new RawWindow(OnRaw);
+            }
+            catch (Exception e) { error = e; Uninstall(); ready.Set(); return; }
+            ready.Set();
+            Application.Run();
+            Uninstall();
+        }) { IsBackground = true, Priority = ThreadPriority.Highest };
+        _thread.SetApartmentState(ApartmentState.STA);
+        _thread.Start();
+        ready.Wait();
+        if (error != null) { _thread = null; throw error; }
+    }
+
+    // Movement, buttons and wheel come from one Raw Input stream, so their order can't get mixed up.
+    void OnRaw(RawMouse r)
+    {
+        if (Own(WindowFromPoint(Cursor.Position))) return;
+        if ((r.Flags & 1) == 0 && (r.X != 0 || r.Y != 0)) Add(4, r.X, r.Y, 0, 0);
+        for (int bit = 1; bit <= 32; bit <<= 1)
+            if ((r.Buttons & bit) != 0) Add(5, 0, 0, bit << 1, 0); // raw bit -> SendInput flag
+        if ((r.Buttons & 0x800) != 0) Add(6, 0, 0, (short)(r.Buttons >> 16), 0);
     }
 
     public List<Ev> Stop()
@@ -41,6 +67,14 @@ sealed class Recorder : IDisposable
 
     public void Dispose()
     {
+        if (_thread == null) return;
+        PostMessage(_raw.Handle, 0x400, 0, 0); // ask the capture thread to exit
+        _thread.Join(2000);
+        _thread = null;
+    }
+
+    void Uninstall()
+    {
         if (_kh != IntPtr.Zero) UnhookWindowsHookEx(_kh);
         if (_mh != IntPtr.Zero) UnhookWindowsHookEx(_mh);
         _kh = _mh = IntPtr.Zero;
@@ -50,10 +84,10 @@ sealed class Recorder : IDisposable
 
     sealed class RawWindow : NativeWindow, IDisposable
     {
-        readonly Action<int, int> _moved;
-        public RawWindow(Action<int, int> moved)
+        readonly Action<RawMouse> _input;
+        public RawWindow(Action<RawMouse> input)
         {
-            _moved = moved;
+            _input = input;
             CreateHandle(new CreateParams());
             if (!Register(0x100, Handle)) // RIDEV_INPUTSINK: receive while in background
             {
@@ -65,11 +99,12 @@ sealed class Recorder : IDisposable
             new[] { new RawDevice { Page = 1, Usage = 2, Flags = flags, Target = target } }, 1, Marshal.SizeOf<RawDevice>());
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == 0x400) Application.ExitThread();
             if (m.Msg == 0xFF) // WM_INPUT
             {
                 int size = Marshal.SizeOf<RawMouse>();
                 if (GetRawInputData(m.LParam, 0x10000003, out var r, ref size, 8 + 2 * IntPtr.Size) > 0
-                    && r.Type == 0 && (r.Flags & 1) == 0 && (r.X != 0 || r.Y != 0)) _moved(r.X, r.Y);
+                    && r.Type == 0) _input(r);
             }
             base.WndProc(ref m);
         }

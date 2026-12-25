@@ -15,7 +15,7 @@ sealed class Player
         if (Active || events.Count == 0) return;
         _cancel.Reset();
         var copy = events.ToArray();
-        _thread = new Thread(() => Run(copy, speed, relative, snap, done)) { IsBackground = true };
+        _thread = new Thread(() => Run(copy, speed, relative, snap, done)) { IsBackground = true, Priority = ThreadPriority.Highest };
         _thread.Start();
     }
 
@@ -30,6 +30,8 @@ sealed class Player
         string error = null;
         int[] accel = null;
         timeBeginPeriod(1);
+        var timer = CreateWaitableTimerEx(IntPtr.Zero, IntPtr.Zero, 2, 0x1F0003); // high resolution (Windows 10 1803+)
+        bool rawButtons = relative && events.Any(x => x.Type is 5 or 6); // older recordings have none
         try
         {
             try { owned = mutex.WaitOne(0); } catch (AbandonedMutexException) { owned = true; }
@@ -55,16 +57,31 @@ sealed class Player
                 }
                 var clock = Stopwatch.StartNew();
                 Point? at = null; // latest recorded screen position (relative mode)
-                foreach (var e in events)
+                foreach (var item in events)
                 {
+                    var e = item;
                     double due = e.Us / 1000.0 / speed;
                     double left;
                     while ((left = due - clock.Elapsed.TotalMilliseconds) > 0 && !_cancel.IsSet)
-                        if (left > 2) _cancel.Wait((int)Math.Min(left - 1, 1000)); else Thread.SpinWait(50);
+                    {
+                        if (left <= 0.6) Thread.SpinWait(50);
+                        else if (timer != IntPtr.Zero)
+                        {
+                            long wait = -(long)(Math.Min(left - 0.5, 20) * 10000); // relative, in 100 ns units
+                            SetWaitableTimer(timer, ref wait, 0, IntPtr.Zero, IntPtr.Zero, false);
+                            WaitForSingleObject(timer, 100);
+                        }
+                        else _cancel.Wait(1);
+                    }
                     if (_cancel.IsSet) return;
                     if (!snap && e.Type == 0 && e.Us == 0) continue; // start-position marker
-                    if (e.Type == 4 && !relative) continue;
-                    if (e.Type == 0 && relative) { at = new(e.X, e.Y); continue; }
+                    if (e.Type >= 4 && !relative) continue;
+                    if (relative && e.Type <= 2)
+                    {
+                        at = new(e.X, e.Y);
+                        if (e.Type == 0 || rawButtons) continue; // raw button events replace the hook's
+                    }
+                    if (e.Type >= 5) e = e with { Type = (byte)(e.Type - 4) };
                     if (e.Type == 3)
                     {
                         if ((e.Flags & 2) == 0) keys[e.Data] = e; else keys.Remove(e.Data);
@@ -85,7 +102,7 @@ sealed class Player
                         }
                         else if (relative)
                         {
-                            if (snap) SetCursorPos(e.X, e.Y); // click and scroll where they were recorded
+                            if (snap && at is Point q) SetCursorPos(q.X, q.Y); // click and scroll where they were recorded
                             Relative(0, 0, flags, data);
                         }
                         else Mouse(e.X, e.Y, flags, data);
@@ -101,6 +118,7 @@ sealed class Player
                 if ((buttons & b) != 0) try { Send(new Input { U = new Union { Mouse = new MouseInput { Flags = b << 1 } } }); } catch { }
             if (accel != null) SystemParametersInfo(4, 0, accel, 0);
             if (owned) mutex.ReleaseMutex();
+            if (timer != IntPtr.Zero) CloseHandle(timer);
             timeEndPeriod(1);
             done(error ?? (_cancel.IsSet ? "Stopped" : null));
         }

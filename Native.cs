@@ -24,6 +24,11 @@ static class Native
     [DllImport("kernel32", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string name);
     [DllImport("user32", SetLastError = true)] public static extern int SendInput(int n, Input[] inputs, int size);
     [DllImport("user32")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, int flags);
+    [DllImport("user32")] public static extern bool PostMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+    [DllImport("kernel32", EntryPoint = "CreateWaitableTimerExW")] public static extern IntPtr CreateWaitableTimerEx(IntPtr security, IntPtr name, int flags, int access);
+    [DllImport("kernel32")] public static extern bool SetWaitableTimer(IntPtr timer, ref long due, int period, IntPtr routine, IntPtr arg, bool resume);
+    [DllImport("kernel32")] public static extern int WaitForSingleObject(IntPtr handle, int ms);
+    [DllImport("kernel32")] public static extern bool CloseHandle(IntPtr handle);
     [DllImport("user32")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32")] public static extern IntPtr WindowFromPoint(Point p);
     [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
