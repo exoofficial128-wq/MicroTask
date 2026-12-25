@@ -54,7 +54,9 @@ sealed class Recorder : IDisposable
         if ((r.Flags & 1) == 0 && (r.X != 0 || r.Y != 0)) Add(4, r.X, r.Y, 0, 0);
         for (int bit = 1; bit <= 32; bit <<= 1)
             if ((r.Buttons & bit) != 0) Add(5, 0, 0, bit << 1, 0); // raw bit -> SendInput flag
-        if ((r.Buttons & 0x800) != 0) Add(6, 0, 0, (short)(r.Buttons >> 16), 0);
+        // exact signed delta, so high-resolution wheels (steps under 120) keep their precision
+        if ((r.Buttons & 0x400) != 0) Add(6, 0, 0, (short)(r.Buttons >> 16), 0); // vertical
+        if ((r.Buttons & 0x800) != 0) Add(6, 0, 0, (short)(r.Buttons >> 16), 1); // horizontal
     }
 
     public List<Ev> Stop()
@@ -115,8 +117,16 @@ sealed class Recorder : IDisposable
     void Add(byte type, int x, int y, int data, int flags) =>
         _events.Add(new Ev(type, x, y, data, flags, _clock.Elapsed.Ticks / 10));
 
+    // Windows runs hook calls before queued WM_INPUT. Record the waiting raw input first, so a key or cursor
+    // position can never be saved ahead of movement or clicks that happened earlier.
+    void Drain()
+    {
+        while (_raw != null && PeekMessage(out var msg, _raw.Handle, 0xFF, 0xFF, 1)) DispatchMessage(ref msg);
+    }
+
     IntPtr OnKey(int code, IntPtr w, IntPtr l)
     {
+        if (code >= 0) Drain();
         if (code >= 0 && !Own(GetForegroundWindow()))
         {
             var k = Marshal.PtrToStructure<KeyHook>(l);
@@ -134,6 +144,7 @@ sealed class Recorder : IDisposable
     {
         if (code >= 0)
         {
+            Drain();
             var m = Marshal.PtrToStructure<MouseHook>(l);
             int msg = (int)w;
             if (!Own(WindowFromPoint(m.Pt)))
@@ -141,7 +152,7 @@ sealed class Recorder : IDisposable
                 int button = msg switch { 0x201 => 2, 0x202 => 4, 0x204 => 8, 0x205 => 16, 0x207 => 32, 0x208 => 64, _ => 0 };
                 if (msg == 0x200) Add(0, m.Pt.X, m.Pt.Y, 0, 0);
                 else if (button != 0) Add(1, m.Pt.X, m.Pt.Y, button, 0);
-                else if (msg == 0x20A) Add(2, m.Pt.X, m.Pt.Y, (short)(m.Data >> 16), 0);
+                else if (msg is 0x20A or 0x20E) Add(2, m.Pt.X, m.Pt.Y, (short)(m.Data >> 16), msg == 0x20E ? 1 : 0);
             }
         }
         return CallNextHookEx(_mh, code, w, l);
@@ -163,6 +174,16 @@ sealed class Recorder : IDisposable
             }
             else if (open.Remove(e.Data, out var downs)) { foreach (var d in downs) keep[d] = true; keep[i] = true; }
         }
-        return src.Where((_, i) => keep[i]).ToList();
+        // keys (not modifiers) still held when recording stopped are kept, with a release at the end
+        var releases = new List<Ev>();
+        foreach (var (vk, downs) in open)
+        {
+            if (vk is (>= 0x10 and <= 0x12) or (>= 0xA0 and <= 0xA5)) continue;
+            foreach (var d in downs) keep[d] = true;
+            releases.Add(src[downs[0]] with { Flags = src[downs[0]].Flags | 2, Us = src[^1].Us });
+        }
+        var list = src.Where((_, i) => keep[i]).ToList();
+        list.AddRange(releases);
+        return list;
     }
 }

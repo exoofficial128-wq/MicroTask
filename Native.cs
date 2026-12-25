@@ -29,6 +29,9 @@ static class Native
     [DllImport("kernel32")] public static extern bool SetWaitableTimer(IntPtr timer, ref long due, int period, IntPtr routine, IntPtr arg, bool resume);
     [DllImport("kernel32")] public static extern int WaitForSingleObject(IntPtr handle, int ms);
     [DllImport("kernel32")] public static extern bool CloseHandle(IntPtr handle);
+    [StructLayout(LayoutKind.Sequential)] public struct Msg { public IntPtr Hwnd; public int Message; public IntPtr WParam, LParam; public int Time; public Point Pt; }
+    [DllImport("user32", CharSet = CharSet.Unicode)] public static extern bool PeekMessage(out Msg msg, IntPtr h, int min, int max, int remove);
+    [DllImport("user32", CharSet = CharSet.Unicode)] public static extern IntPtr DispatchMessage(ref Msg msg);
     [DllImport("user32")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32")] public static extern IntPtr WindowFromPoint(Point p);
     [DllImport("user32")] public static extern IntPtr GetForegroundWindow();

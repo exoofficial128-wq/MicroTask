@@ -29,9 +29,18 @@ sealed class Player
         int buttons = 0;
         string error = null;
         int[] accel = null;
+        void ReleaseHeld()
+        {
+            foreach (var k in keys.Values) try { Key(k with { Flags = k.Flags | 2 }); } catch { }
+            foreach (int b in new[] { 2, 8, 32 })
+                if ((buttons & b) != 0) try { Send(new Input { U = new Union { Mouse = new MouseInput { Flags = b << 1 } } }); } catch { }
+            keys.Clear();
+            buttons = 0;
+        }
         timeBeginPeriod(1);
         var timer = CreateWaitableTimerEx(IntPtr.Zero, IntPtr.Zero, 2, 0x1F0003); // high resolution (Windows 10 1803+)
-        bool rawButtons = relative && events.Any(x => x.Type is 5 or 6); // older recordings have none
+        // without raw events (older recordings) the hook's buttons and wheel are used instead
+        bool rawButtons = events.Any(x => x.Type == 5), rawWheel = events.Any(x => x.Type == 6);
         try
         {
             try { owned = mutex.WaitOne(0); } catch (AbandonedMutexException) { owned = true; }
@@ -79,7 +88,7 @@ sealed class Player
                     if (relative && e.Type <= 2)
                     {
                         at = new(e.X, e.Y);
-                        if (e.Type == 0 || rawButtons) continue; // raw button events replace the hook's
+                        if (e.Type == 0 || (e.Type == 1 ? rawButtons : rawWheel)) continue; // raw events replace the hook's
                     }
                     if (e.Type >= 5) e = e with { Type = (byte)(e.Type - 4) };
                     if (e.Type == 3)
@@ -89,11 +98,12 @@ sealed class Player
                     }
                     else
                     {
+                        bool cameraDrag = (buttons & 8) != 0; // right button already held, cursor is locked
                         if (e.Type == 1)
                         {
                             if (e.Data is 2 or 8 or 32) buttons |= e.Data; else buttons &= ~(e.Data >> 1);
                         }
-                        int flags = e.Type == 1 ? e.Data : e.Type == 2 ? 0x800 : 0, data = e.Type == 2 ? e.Data : 0;
+                        int flags = e.Type == 1 ? e.Data : e.Type == 2 ? (e.Flags == 1 ? 0x1000 : 0x800) : 0, data = e.Type == 2 ? e.Data : 0;
                         if (e.Type == 4)
                         {
                             Relative(e.X, e.Y, 1, 0); // MOVE without ABSOLUTE
@@ -102,20 +112,19 @@ sealed class Player
                         }
                         else if (relative)
                         {
-                            if (snap && at is Point q) SetCursorPos(q.X, q.Y); // click and scroll where they were recorded
+                            if (snap && !cameraDrag && at is Point q) SetCursorPos(q.X, q.Y); // click and scroll where they were recorded
                             Relative(0, 0, flags, data);
                         }
                         else Mouse(e.X, e.Y, flags, data);
                     }
                 }
+                ReleaseHeld(); // nothing stays held into the next loop
             } while (Loop && !_cancel.Wait(10));
         }
         catch (Exception ex) { error = ex.Message; }
         finally
         {
-            foreach (var k in keys.Values) try { Key(k with { Flags = k.Flags | 2 }); } catch { }
-            foreach (int b in new[] { 2, 8, 32 })
-                if ((buttons & b) != 0) try { Send(new Input { U = new Union { Mouse = new MouseInput { Flags = b << 1 } } }); } catch { }
+            ReleaseHeld();
             if (accel != null) SystemParametersInfo(4, 0, accel, 0);
             if (owned) mutex.ReleaseMutex();
             if (timer != IntPtr.Zero) CloseHandle(timer);
@@ -127,8 +136,8 @@ sealed class Player
     static void Mouse(int x, int y, int flags, int data)
     {
         var v = SystemInformation.VirtualScreen;
-        int dx = (int)Math.Ceiling((x - v.Left) * 65535.0 / Math.Max(1, v.Width - 1));
-        int dy = (int)Math.Ceiling((y - v.Top) * 65535.0 / Math.Max(1, v.Height - 1));
+        int dx = (int)(((x - v.Left) * 65536L + v.Width - 1) / v.Width);
+        int dy = (int)(((y - v.Top) * 65536L + v.Height - 1) / v.Height);
         // MOVE | ABSOLUTE | VIRTUALDESK
         Send(new Input { U = new Union { Mouse = new MouseInput { Dx = dx, Dy = dy, Data = data, Flags = flags | 0xC001 } } });
     }

@@ -164,12 +164,12 @@ sealed class MainWindow : Form
         if (_recorder.Active) return;
         if (_player.Active) { StopAll(); return; }
         if (_events.Count == 0) { Refresh("Nothing to play"); return; }
-        if (_settings.Relative && RecordingFile.LacksRelative(_events)) { Refresh("No relative data: use Absolute"); return; }
-        _player.Start(_events, _settings.Speed, _settings.Relative, _settings.SnapToStart, err =>
+        bool relative = _settings.Relative && !RecordingFile.LacksRelative(_events); // old files: absolute
+        _player.Start(_events, _settings.Speed, relative, _settings.SnapToStart, err =>
         {
             if (IsHandleCreated && !IsDisposed) BeginInvoke(() => { _player.Stop(); Refresh(err ?? "Playback finished"); });
         });
-        Refresh((_settings.Relative ? "Playing relative" : "Playing") + (_settings.Repeat ? " (loop)" : ""));
+        Refresh((relative ? "Playing relative" : "Playing") + (_settings.Repeat ? " (loop)" : ""));
     }
 
     void StopAll()
@@ -218,10 +218,10 @@ sealed class MainWindow : Form
     void Compile()
     {
         if (_recorder.Active || _events.Count == 0) { Refresh("Nothing to compile"); return; }
-        if (_settings.Relative && RecordingFile.LacksRelative(_events)) { Refresh("No relative data: use Absolute"); return; }
+        bool relative = _settings.Relative && !RecordingFile.LacksRelative(_events); // old files: absolute
         var path = AskPath(new SaveFileDialog { Filter = "Program (*.exe)|*.exe" });
         if (path == null) return;
-        try { ExeCompiler.Compile(path, new Job(_events, _settings.Speed, _settings.Repeat, _settings.Binds[2], _settings.Relative, _settings.SnapToStart)); Refresh("EXE created"); }
+        try { ExeCompiler.Compile(path, new Job(_events, _settings.Speed, _settings.Repeat, _settings.Binds[2], relative, _settings.SnapToStart)); Refresh("EXE created"); }
         catch (Exception e) { Error(e); }
     }
 
