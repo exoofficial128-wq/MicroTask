@@ -11,7 +11,11 @@ sealed class Recorder : IDisposable
     List<Ev> _events = new();
     RawWindow _raw;
     Thread _thread;
-    Point? _start;
+    Point? _start, _last;
+    int _locked;
+    readonly bool[] _held = new bool[256]; // keys already down when recording started
+    public IntPtr Target; // window the recording was made in
+    public Rectangle Area; // MicroTask's window
     public Func<Keys, bool> IsHotkey = _ => false;
     public bool Active => _thread != null;
 
@@ -21,6 +25,11 @@ sealed class Recorder : IDisposable
     public void Start()
     {
         _events = new();
+        _last = null;
+        _locked = 0;
+        for (int key = 8; key < 256; key++) _held[key] = GetAsyncKeyState(key) < 0;
+        var front = GetForegroundWindow();
+        Target = Own(front) ? IntPtr.Zero : front;
         // unknown if recording was started by clicking MicroTask; the first recorded mouse event is used then
         _start = Own(WindowFromPoint(Cursor.Position)) ? null : Cursor.Position;
         _clock.Restart();
@@ -50,7 +59,7 @@ sealed class Recorder : IDisposable
     // Movement, buttons and wheel come from one Raw Input stream, so their order can't get mixed up.
     void OnRaw(RawMouse r)
     {
-        if (Own(WindowFromPoint(Cursor.Position))) return;
+        if (Mine(Cursor.Position)) return;
         if ((r.Flags & 1) == 0 && (r.X != 0 || r.Y != 0)) Add(4, r.X, r.Y, 0, 0);
         for (int bit = 1; bit <= 32; bit <<= 1)
             if ((r.Buttons & bit) != 0) Add(5, 0, 0, bit << 1, 0); // raw bit -> SendInput flag
@@ -114,6 +123,13 @@ sealed class Recorder : IDisposable
     }
 
     static bool Own(IntPtr h) { GetWindowThreadProcessId(h, out int pid); return pid == Environment.ProcessId; }
+    // WindowFromPoint can be slow with a busy game, so only ask when it could be our own window.
+    bool Mine(Point p) => (Area.Contains(p) || Own(GetForegroundWindow())) && Own(WindowFromPoint(p));
+    static bool CursorHidden()
+    {
+        var c = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
+        return GetCursorInfo(ref c) && (c.Flags & 1) == 0;
+    }
     void Add(byte type, int x, int y, int data, int flags) =>
         _events.Add(new Ev(type, x, y, data, flags, _clock.Elapsed.Ticks / 10));
 
@@ -134,7 +150,10 @@ sealed class Recorder : IDisposable
             if (GetAsyncKeyState(0x11) < 0) combo |= Keys.Control;
             if (GetAsyncKeyState(0x12) < 0) combo |= Keys.Alt;
             if (GetAsyncKeyState(0x10) < 0) combo |= Keys.Shift;
-            if (k.Vk != 0xE7 && !IsHotkey(combo))
+            if (Target == IntPtr.Zero) Target = GetForegroundWindow();
+            // ignore the start hotkey (and anything else already held) until it is released
+            if (_held[k.Vk & 255]) { if ((k.Flags & 0x80) != 0) _held[k.Vk & 255] = false; }
+            else if (k.Vk != 0xE7 && !IsHotkey(combo))
                 Add(3, k.Scan, 0, k.Vk, (k.Flags & 1) | ((k.Flags & 0x80) != 0 ? 2 : 0));
         }
         return CallNextHookEx(_kh, code, w, l);
@@ -147,11 +166,24 @@ sealed class Recorder : IDisposable
             Drain();
             var m = Marshal.PtrToStructure<MouseHook>(l);
             int msg = (int)w;
-            if (!Own(WindowFromPoint(m.Pt)))
+            if (Mine(m.Pt)) _last = null;
+            else
             {
                 int button = msg switch { 0x201 => 2, 0x202 => 4, 0x204 => 8, 0x205 => 16, 0x207 => 32, 0x208 => 64, _ => 0 };
-                if (msg == 0x200) Add(0, m.Pt.X, m.Pt.Y, 0, 0);
-                else if (button != 0) Add(1, m.Pt.X, m.Pt.Y, button, 0);
+                if (msg == 0x200)
+                {
+                    // During the hook the cursor hasn't moved yet. If it isn't where the last event put it,
+                    // something is recentering it (a game camera). Screen edges are ignored.
+                    var cur = Cursor.Position;
+                    var v = SystemInformation.VirtualScreen;
+                    bool edge = cur.X <= v.Left || cur.Y <= v.Top || cur.X >= v.Right - 1 || cur.Y >= v.Bottom - 1;
+                    if (_last is Point last && !edge && cur != last) _locked = 25;
+                    else if (_locked > 0) _locked--;
+                    _last = m.Pt;
+                    Add(0, m.Pt.X, m.Pt.Y, 0, _locked > 0 || CursorHidden() ? 1 : 0); // 1 = a game has the cursor
+                }
+                if (button is 4 or 16 && Target == IntPtr.Zero && !Own(GetForegroundWindow())) Target = GetForegroundWindow();
+                if (button != 0) Add(1, m.Pt.X, m.Pt.Y, button, 0);
                 else if (msg is 0x20A or 0x20E) Add(2, m.Pt.X, m.Pt.Y, (short)(m.Data >> 16), msg == 0x20E ? 1 : 0);
             }
         }

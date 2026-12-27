@@ -32,6 +32,9 @@ static class Native
     [StructLayout(LayoutKind.Sequential)] public struct Msg { public IntPtr Hwnd; public int Message; public IntPtr WParam, LParam; public int Time; public Point Pt; }
     [DllImport("user32", CharSet = CharSet.Unicode)] public static extern bool PeekMessage(out Msg msg, IntPtr h, int min, int max, int remove);
     [DllImport("user32", CharSet = CharSet.Unicode)] public static extern IntPtr DispatchMessage(ref Msg msg);
+    [StructLayout(LayoutKind.Sequential)] public struct CursorInfo { public int Size, Flags; public IntPtr Cursor; public Point Pt; }
+    [DllImport("user32")] public static extern bool GetCursorInfo(ref CursorInfo info);
+    [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32")] public static extern IntPtr WindowFromPoint(Point p);
     [DllImport("user32")] public static extern IntPtr GetForegroundWindow();

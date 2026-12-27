@@ -46,7 +46,7 @@ sealed class Player
             try { owned = mutex.WaitOne(0); } catch (AbandonedMutexException) { owned = true; }
             if (!owned) throw new InvalidOperationException("Another playback is already running.");
             // let the user release the hotkey modifiers first
-            while (!_cancel.IsSet && (GetAsyncKeyState(0x11) < 0 || GetAsyncKeyState(0x12) < 0)) _cancel.Wait(10);
+            while (!_cancel.IsSet && (GetAsyncKeyState(0x10) < 0 || GetAsyncKeyState(0x11) < 0 || GetAsyncKeyState(0x12) < 0)) _cancel.Wait(10);
             // Injected relative moves go through the pointer acceleration thresholds, so switch acceleration off
             // while playing (not written to the user profile) and restore it afterwards.
             if (relative)
@@ -56,21 +56,25 @@ sealed class Player
             }
             do
             {
-                int first = Array.FindIndex(events, x => x.Type <= 2); // first event with a screen position
-                if (snap && first >= 0)
-                {
-                    SetCursorPos(events[first].X, events[first].Y); // creates no raw input, so cameras don't jerk
-                    Relative(1, 0, 1, 0); Relative(-1, 0, 1, 0);    // nudge so games notice the new position
-                    SetCursorPos(events[first].X, events[first].Y); // the nudge can leave a pixel or two behind
-                    _cancel.Wait(50);
-                }
+                int first = Array.FindIndex(events, x => x.Type <= 2);
+                if (snap && first >= 0) SetCursorPos(events[first].X, events[first].Y);
+                bool locked = false; // a game had hidden or was recentering the cursor
+                Point? at = null;     // last recorded position
                 var clock = Stopwatch.StartNew();
-                Point? at = null; // latest recorded screen position (relative mode)
-                foreach (var item in events)
+
+                // behind schedule: a newer position is already due, so don't spend time on the old one
+                bool Stale(int i)
                 {
-                    var e = item;
-                    double due = e.Us / 1000.0 / speed;
-                    double left;
+                    double now = clock.Elapsed.TotalMilliseconds * speed * 1000;
+                    for (int j = i + 1; j <= i + 2 && j < events.Length; j++)
+                        if (events[j].Type == 0 && events[j].Us <= now) return true;
+                    return false;
+                }
+
+                for (int i = 0; i < events.Length; i++)
+                {
+                    var e = events[i];
+                    double due = e.Us / 1000.0 / speed, left;
                     while ((left = due - clock.Elapsed.TotalMilliseconds) > 0 && !_cancel.IsSet)
                     {
                         if (left <= 0.6) Thread.SpinWait(50);
@@ -83,39 +87,54 @@ sealed class Player
                         else _cancel.Wait(1);
                     }
                     if (_cancel.IsSet) return;
-                    if (!snap && e.Type == 0 && e.Us == 0) continue; // start-position marker
-                    if (e.Type >= 4 && !relative) continue;
-                    if (relative && e.Type <= 2)
+
+                    // Exact recorded positions everywhere, except while a camera is being turned (relative mode).
+                    // With snap off, relative mode is pure raw movement.
+                    bool pure = relative && !snap;
+                    bool camera = relative && (locked || (buttons & 8) != 0);
+                    switch (e.Type)
                     {
-                        at = new(e.X, e.Y);
-                        if (e.Type == 0 || (e.Type == 1 ? rawButtons : rawWheel)) continue; // raw events replace the hook's
-                    }
-                    if (e.Type >= 5) e = e with { Type = (byte)(e.Type - 4) };
-                    if (e.Type == 3)
-                    {
-                        if ((e.Flags & 2) == 0) keys[e.Data] = e; else keys.Remove(e.Data);
-                        Key(e);
-                    }
-                    else
-                    {
-                        bool cameraDrag = (buttons & 8) != 0; // right button already held, cursor is locked
-                        if (e.Type == 1)
-                        {
-                            if (e.Data is 2 or 8 or 32) buttons |= e.Data; else buttons &= ~(e.Data >> 1);
-                        }
-                        int flags = e.Type == 1 ? e.Data : e.Type == 2 ? (e.Flags == 1 ? 0x1000 : 0x800) : 0, data = e.Type == 2 ? e.Data : 0;
-                        if (e.Type == 4)
-                        {
-                            Relative(e.X, e.Y, 1, 0); // MOVE without ABSOLUTE
-                            // Correct the drift. SetCursorPos creates no raw input, so raw-input cameras are unaffected.
-                            if (snap && at is Point p && (buttons & 8) == 0) SetCursorPos(p.X, p.Y);
-                        }
-                        else if (relative)
-                        {
-                            if (snap && !cameraDrag && at is Point q) SetCursorPos(q.X, q.Y); // click and scroll where they were recorded
-                            Relative(0, 0, flags, data);
-                        }
-                        else Mouse(e.X, e.Y, flags, data);
+                        case 0:
+                            if (!snap && e.Us == 0) continue;
+                            locked = e.Flags == 1;
+                            at = new(e.X, e.Y);
+                            if (pure || (relative && (locked || (buttons & 8) != 0)) || Stale(i)) continue;
+                            Mouse(e.X, e.Y, 0, 0);
+                            break;
+                        case 1:
+                        case 5:
+                            // the right button must be in the same stream as camera movement
+                            bool useRaw = rawButtons && (pure || (relative && e.Data is 8 or 16));
+                            if ((e.Type == 5) != useRaw) continue;
+                            bool down = e.Data is 2 or 8 or 32;
+                            // Place the cursor on the recorded spot first. SetCursorPos sends no raw input,
+                            // so cameras don't turn. The 1 px wiggle makes games notice the new position.
+                            if (!pure && (buttons & 8) == 0)
+                            {
+                                Point? spot = e.Type == 1 ? new Point(e.X, e.Y) : down ? at : null;
+                                if (spot is Point s)
+                                {
+                                    SetCursorPos(s.X, s.Y);
+                                    if (down) { Relative(1, 0, 1, 0); Relative(-1, 0, 1, 0); SetCursorPos(s.X, s.Y); }
+                                }
+                            }
+                            if (down) buttons |= e.Data; else buttons &= ~(e.Data >> 1);
+                            Relative(0, 0, e.Data, 0);
+                            break;
+                        case 2:
+                        case 6:
+                            if ((e.Type == 6) != (pure && rawWheel)) continue;
+                            int wheel = e.Flags == 1 ? 0x1000 : 0x800;
+                            if (e.Type == 2 && !pure && (buttons & 8) == 0) SetCursorPos(e.X, e.Y);
+                            Relative(0, 0, wheel, e.Data);
+                            break;
+                        case 3:
+                            if ((e.Flags & 2) == 0) keys[e.Data] = e; else keys.Remove(e.Data);
+                            Key(e);
+                            break;
+                        case 4:
+                            if (pure || camera) Relative(e.X, e.Y, 1, 0);
+                            break;
                     }
                 }
                 ReleaseHeld(); // nothing stays held into the next loop

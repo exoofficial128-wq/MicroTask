@@ -154,7 +154,7 @@ sealed class MainWindow : Form
         }
         else if (ConfirmDiscard())
         {
-            try { _recorder.Start(); Refresh("Recording"); }
+            try { _recorder.Area = Bounds; _recorder.Start(); Refresh("Recording"); }
             catch (Exception e) { Error(e); }
         }
     }
@@ -165,6 +165,7 @@ sealed class MainWindow : Form
         if (_player.Active) { StopAll(); return; }
         if (_events.Count == 0) { Refresh("Nothing to play"); return; }
         bool relative = _settings.Relative && !RecordingFile.LacksRelative(_events); // old files: absolute
+        if (_recorder.Target != IntPtr.Zero) SetForegroundWindow(_recorder.Target);
         _player.Start(_events, _settings.Speed, relative, _settings.SnapToStart, err =>
         {
             if (IsHandleCreated && !IsDisposed) BeginInvoke(() => { _player.Stop(); Refresh(err ?? "Playback finished"); });
@@ -211,7 +212,7 @@ sealed class MainWindow : Form
         if (_recorder.Active || _player.Active || !ConfirmDiscard()) return;
         var path = AskPath(new OpenFileDialog { Filter = Filter });
         if (path == null) return;
-        try { _events = RecordingFile.Load(path); _dirty = false; Refresh($"Loaded {_events.Count} events"); }
+        try { _events = RecordingFile.Load(path); _dirty = false; _recorder.Target = IntPtr.Zero; Refresh($"Loaded {_events.Count} events"); }
         catch (Exception e) { Error(e); }
     }
 
